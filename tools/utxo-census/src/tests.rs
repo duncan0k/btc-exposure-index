@@ -354,6 +354,60 @@ fn snapshot_header_truncation_and_trailing_data() {
 }
 
 #[test]
+fn vout_key_matches_core_varint_byte_order() {
+    let mut values: Vec<u32> = (0..70_000).collect();
+    values.extend([2_113_663, 2_113_664, 270_549_119, 270_549_120, u32::MAX - 1]);
+    for &n in &values {
+        let mut padded = encode_varint(n.into());
+        assert!(padded.len() <= 5);
+        padded.resize(5, 0);
+        assert_eq!(vout_key(n).to_vec(), padded);
+    }
+    let mut by_key = values.clone();
+    by_key.sort_by_cached_key(|&n| vout_key(n));
+    let mut by_encoding = values;
+    by_encoding.sort_by_cached_key(|&n| encode_varint(n.into()));
+    assert_eq!(by_key, by_encoding);
+    assert!(vout_key(16_512) < vout_key(256) && vout_key(256) < vout_key(32_896));
+}
+
+fn one_group(vouts: &[u64]) -> Vec<u8> {
+    let mut data = header(vouts.len() as u64);
+    data.extend([0; 32]);
+    data.extend(encode_compact(vouts.len() as u64));
+    for &vout in vouts {
+        data.extend(encode_compact(vout));
+        data.extend(encode_varint(HEIGHT << 1));
+        data.extend(encode_varint(compress_amount(1)));
+        data.push(0);
+        data.extend([1; 20]);
+    }
+    data
+}
+
+#[test]
+fn vout_order_within_group_follows_chainstate_keys() {
+    let max = u64::from(u32::MAX);
+    for (vouts, accepted) in [(vec![16_512, 256], true), (vec![256, 32_896], true), (vec![255, 256], true),
+        (vec![0, max - 1], true), (vec![256, 16_512], false), (vec![32_896, 256], false),
+        (vec![256, 256], false), (vec![max], false), (vec![max + 1], false)] {
+        let temp = Temp::new();
+        let config = fixture(&temp.0);
+        fs::write(&config.utxo, one_group(&vouts)).unwrap();
+        match run(&config) {
+            Ok(report) => {
+                assert!(accepted, "{vouts:?} was accepted");
+                assert_eq!(report.totals.utxo_count, vouts.len() as u64);
+            }
+            Err(error) => {
+                assert!(!accepted, "{vouts:?} was rejected: {error}");
+                assert_eq!(error.to_string(), "invalid or unordered vout");
+            }
+        }
+    }
+}
+
+#[test]
 fn bounded_fan_in_and_partial_spills() {
     let temp = Temp::new();
     let spill = temp.0.join("p2pkh.spill");

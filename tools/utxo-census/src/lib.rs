@@ -166,6 +166,23 @@ fn read_header(reader: &mut impl Read) -> io::Result<Header> {
     Ok(Header { version, network_magic, base_hash, coins_count: u64::from_le_bytes(bytes(reader)?) })
 }
 
+// dumptxoutset writes a txid's coins in chainstate key order, and the key ends with Core's
+// VARINT(vout), so 16512 (80 80 00) comes before 256 (81 00). VARINT codes are prefix-free,
+// so comparing them zero-padded gives the key order.
+fn vout_key(vout: u32) -> [u8; 5] {
+    let mut n = vout;
+    let mut reversed = [(n & 0x7f) as u8, 0, 0, 0, 0];
+    let mut len = 1;
+    while n > 0x7f {
+        n = (n >> 7) - 1;
+        reversed[len] = (n & 0x7f) as u8 | 0x80;
+        len += 1;
+    }
+    let mut key = [0; 5];
+    for (i, &byte) in reversed[..len].iter().rev().enumerate() { key[i] = byte; }
+    key
+}
+
 fn parse(config: &Config, work: &Path, start: Instant, details: &mut Details) -> io::Result<(Header, [Stats; 8], bool)> {
     let mut reader = BufReader::with_capacity(MIB, File::open(&config.utxo)?);
     let header = read_header(&mut reader)?;
@@ -187,9 +204,9 @@ fn parse(config: &Config, work: &Path, start: Instant, details: &mut Details) ->
         for _ in 0..coins {
             if parsed == target { break; }
             let vout = compact_size(&mut reader)?;
-            if vout >= u64::from(u32::MAX) || previous_vout.is_some_and(|previous| previous >= vout) {
-                return Err(invalid("invalid or unordered vout"));
-            }
+            if vout >= u64::from(u32::MAX) { return Err(invalid("invalid or unordered vout")); }
+            let vout = vout_key(vout as u32);
+            if previous_vout.is_some_and(|previous| previous >= vout) { return Err(invalid("invalid or unordered vout")); }
             previous_vout = Some(vout);
             let code = varint(&mut reader)?;
             if code >> 1 > HEIGHT { return Err(invalid("coin height exceeds snapshot height")); }
