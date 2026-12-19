@@ -271,8 +271,22 @@ of https://data.ark0.si) has four known problems:
 The fixed 975019 archive has no per-block data, so the last two problems do not arise. Its tables come from
 the full scan, which also never sees the spent output, but applies shape checks and keeps only hashes funded
 as the matching type: a string that is not a script gets in only when one of its hashes was itself funded as
-a P2SH or P2WSH program (sections 2.3 and 11.2, item 7, of `docs/extraction-rules.md`). Its other limits are
-in section 8. A redesign that makes the per-block updates exact is under way.
+a P2SH or P2WSH program (sections 2.3 and 11.2, item 7, of `docs/extraction-rules.md`).
+
+The full scan can also miss a native P2WSH witness script. Consider an input with an empty `scriptSig`
+and at least two witness elements, excluding the two-element P2WPKH spend shape. If the witness script
+does not begin with `0x50`, is `33 + 32k` bytes long (`0 <= k <= 128`) and has a valid x-only key at
+byte offsets 1 through 32 (as can happen with a 97-byte HTLC script), the scan takes it for a Taproot
+control block and reads the preceding element as a tapscript (sections 2.3, 8 and 11.2, item 3, of
+`docs/extraction-rules.md`). Its P2WSH hash and its P2SH and P2SH-P2WSH wrapper hashes are then omitted
+unless revealed elsewhere, and keys pushed inside it are taken only from their other occurrences.
+Section 8 lists the other limits of the full scan.
+
+A negative lookup does not establish that a script or key has never been disclosed on chain. With the
+base pubkey table and delta available, `/classify` currently answers `EXPOSED_ON_SPEND`
+(`SWEEP_WHEN_SPENDING`) when a program lookup finds no match; the draft requires `UNDETERMINED`
+(`MIGRATE`) in that case (section 11.4 of `docs/extraction-rules.md`). A redesign that makes the
+per-block updates exact is under way, and a prevout-verified rebuild is planned.
 
 `/lookup/pubkey` sets `published_on_chain` only when one of the key's 12 derived hashes is in the pubkey table,
 which for the snapshot holds only hashes funded as the matching type. A key published by block 975,019 none of
